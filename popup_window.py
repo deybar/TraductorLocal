@@ -7,13 +7,31 @@ Incluye:
 - Botones rápidos: Copiar, Fijar (Pin), Invertir y Cerrar.
 """
 
-from PyQt6.QtCore import Qt, QPoint, pyqtSignal, QRect
+import re
+from PyQt6.QtCore import Qt, QPoint, pyqtSignal, QRect, QSize
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
     QPushButton, QGraphicsDropShadowEffect, QFrame, QSizePolicy
 )
 from PyQt6.QtGui import QColor, QFont, QGuiApplication, QCursor, QTextDocument
 import pyperclip
+
+from icons import make_stroke_icon
+from window_utils import (
+    DesktopFollowController,
+    VirtualDesktopHelper,
+    ensure_widget_on_screen,
+    get_screen_for_point,
+    clamp_point_to_screen,
+)
+
+_MD_DETECT_RE = re.compile(
+    r"(?m)(^\s*#{1,6}\s+|^\s*[-*+•]\s+|^\s*\d+[.)]\s+|^\s*>\s+|```|\*\*[^*\n]+\*\*|`[^`\n]+`|^\s*\|.+\|\s*$)"
+)
+
+
+def _looks_like_markdown(text: str) -> bool:
+    return bool(text and _MD_DETECT_RE.search(text))
 
 class HeaderBar(QFrame):
     """Barra superior arrastrable con el ratón."""
@@ -55,11 +73,18 @@ class TranslationPopup(QWidget):
         self.theme_data = theme_data
 
         self.current_raw_text = ""
+        self.current_translated_raw = ""
+        self.render_markdown_mode = True
         self.current_source_lang = "en"
         self.current_target_lang = "es"
 
         self._init_ui()
         self.set_popup_opacity(opacity_percent)
+        self.desktop_controller = DesktopFollowController(
+            self,
+            follow_virtual_desktops=True,
+            on_screen_changed_cb=lambda: ensure_widget_on_screen(self, prefer_cursor_screen=True, bottom_docked=False),
+        )
 
     def _init_ui(self):
         self.setWindowFlags(
@@ -97,36 +122,48 @@ class TranslationPopup(QWidget):
         header_layout.addWidget(self.lang_badge)
 
         # Botón invertir idioma
-        self.swap_btn = QPushButton("⇄", self.header_frame)
+        self.swap_btn = QPushButton("", self.header_frame)
         self.swap_btn.setFixedSize(24, 22)
+        self.swap_btn.setIconSize(QSize(13, 13))
         self.swap_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.swap_btn.setToolTip("Invertir dirección de traducción")
         self.swap_btn.clicked.connect(self._swap_languages)
         header_layout.addWidget(self.swap_btn)
 
         # Badge de privacidad Offline
-        self.offline_badge = QLabel("🔒 Offline", self.header_frame)
+        self.offline_badge = QLabel("Offline", self.header_frame)
         header_layout.addWidget(self.offline_badge)
         header_layout.addStretch()
 
+        # Botón alternar vista Markdown / Texto plano
+        self.md_btn = QPushButton("MD", self.header_frame)
+        self.md_btn.setFixedSize(28, 22)
+        self.md_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.md_btn.setToolTip("Alternar vista formateada Markdown / Texto crudo")
+        self.md_btn.clicked.connect(self._toggle_markdown_view)
+        header_layout.addWidget(self.md_btn)
+
         # Botón Copiar
-        self.copy_btn = QPushButton("📋 Copiar", self.header_frame)
+        self.copy_btn = QPushButton("Copiar", self.header_frame)
+        self.copy_btn.setIconSize(QSize(13, 13))
         self.copy_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.copy_btn.setToolTip("Copiar traducción al portapapeles")
         self.copy_btn.clicked.connect(self._copy_translation)
         header_layout.addWidget(self.copy_btn)
 
         # Botón Fijar (Pin)
-        self.pin_btn = QPushButton("📌", self.header_frame)
+        self.pin_btn = QPushButton("", self.header_frame)
         self.pin_btn.setFixedSize(24, 22)
+        self.pin_btn.setIconSize(QSize(13, 13))
         self.pin_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.pin_btn.setToolTip("Fijar ventana (evita que se cierre al hacer clic fuera)")
         self.pin_btn.clicked.connect(self._toggle_pin)
         header_layout.addWidget(self.pin_btn)
 
         # Botón Cerrar
-        self.close_btn = QPushButton("✕", self.header_frame)
+        self.close_btn = QPushButton("", self.header_frame)
         self.close_btn.setFixedSize(24, 22)
+        self.close_btn.setIconSize(QSize(13, 13))
         self.close_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.close_btn.setToolTip("Cerrar (Esc)")
         self.close_btn.clicked.connect(self.hide)
@@ -236,6 +273,11 @@ class TranslationPopup(QWidget):
             }}
         """)
         self.copy_btn.setStyleSheet(btn_style)
+        self._update_md_btn_style()
+        self.swap_btn.setIcon(make_stroke_icon("swap", btn_text, 13))
+        self.copy_btn.setIcon(make_stroke_icon("copy", btn_text, 13))
+        self.pin_btn.setIcon(make_stroke_icon("pin", badge_text if self.is_pinned else text_secondary, 13))
+        self.close_btn.setIcon(make_stroke_icon("close", text_secondary, 13))
 
         if not self.is_pinned:
             self.pin_btn.setStyleSheet(f"""
@@ -356,8 +398,11 @@ class TranslationPopup(QWidget):
         min_h = 260
 
         total_chars = max(len(orig_text), len(trans_text))
+        is_structured = _looks_like_markdown(trans_text) or ("\n" in trans_text)
 
-        if total_chars > 350:
+        if is_structured and total_chars > 120:
+            target_w = min(max_allowed_w, 600)
+        elif total_chars > 350:
             target_w = min(max_allowed_w, 600)
         elif total_chars > 160:
             target_w = min(max_allowed_w, 480)
@@ -375,10 +420,13 @@ class TranslationPopup(QWidget):
 
         doc_dst = QTextDocument()
         doc_dst.setDefaultFont(self.dst_text_edit.font())
-        doc_dst.setPlainText(trans_text)
+        if self.render_markdown_mode and _looks_like_markdown(trans_text):
+            doc_dst.setMarkdown(trans_text)
+        else:
+            doc_dst.setPlainText(trans_text)
         doc_dst.setTextWidth(content_w)
-        ideal_dst_h = int(doc_dst.size().height()) + 24
-        dst_h = max(75, min(380, ideal_dst_h))
+        ideal_dst_h = int(doc_dst.size().height()) + 28
+        dst_h = max(75, min(420, ideal_dst_h))
 
         self.src_text_edit.setFixedHeight(src_h)
         self.dst_text_edit.setFixedHeight(dst_h)
@@ -386,20 +434,66 @@ class TranslationPopup(QWidget):
         total_h = min(max_allowed_h, max(min_h, src_h + dst_h + 120))
         self.resize(target_w, total_h)
 
+    def _render_dst_content(self):
+        if self.render_markdown_mode and _looks_like_markdown(self.current_translated_raw):
+            self.dst_text_edit.setMarkdown(self.current_translated_raw)
+        else:
+            self.dst_text_edit.setPlainText(self.current_translated_raw)
+
+    def _update_md_btn_style(self):
+        if not self.theme_data:
+            return
+        t = self.theme_data
+        border = t.get("border", "#27272a")
+        border_focus = t.get("border_focus", "#52525b")
+        if self.render_markdown_mode:
+            self.md_btn.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: {t.get('badge_bg', '#3f3f46')};
+                    color: {t.get('badge_text', '#f4f4f5')};
+                    font-size: 10px;
+                    font-weight: 700;
+                    border: 1px solid {border_focus};
+                    border-radius: 4px;
+                }}
+            """)
+            self.md_btn.setToolTip("Vista Markdown activa — clic para ver texto Markdown crudo")
+        else:
+            self.md_btn.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: {t.get('btn_bg', '#27272a')};
+                    color: {t.get('text_secondary', '#a1a1aa')};
+                    font-size: 10px;
+                    font-weight: 600;
+                    border: 1px solid {border};
+                    border-radius: 4px;
+                }}
+            """)
+            self.md_btn.setToolTip("Vista texto crudo — clic para renderizar formato Markdown")
+
+    def _toggle_markdown_view(self):
+        self.render_markdown_mode = not self.render_markdown_mode
+        self._update_md_btn_style()
+        self._render_dst_content()
+
     def display_translation(self, original_text: str, translated_text: str, src_lang: str, dst_lang: str, near_pos: QPoint):
         self.current_raw_text = original_text
+        self.current_translated_raw = translated_text
         self.current_source_lang = src_lang
         self.current_target_lang = dst_lang
 
         self.src_text_edit.setPlainText(original_text)
-        self.dst_text_edit.setPlainText(translated_text)
+        self._render_dst_content()
         self.lang_badge.setText(f"{src_lang.upper()} ➔ {dst_lang.upper()}")
 
         self._compute_and_apply_dynamic_size(original_text, translated_text, near_pos)
 
         if not self.was_manually_moved:
             self._position_near(near_pos)
+        else:
+            ensure_widget_on_screen(self, prefer_cursor_screen=True, bottom_docked=False)
 
+        VirtualDesktopHelper.move_widget_to_current_desktop(self, activate=True)
         self.show()
         self.raise_()
         self.activateWindow()
@@ -413,23 +507,27 @@ class TranslationPopup(QWidget):
 
         if not self.was_manually_moved:
             self._position_near(near_pos)
+        else:
+            ensure_widget_on_screen(self, prefer_cursor_screen=True, bottom_docked=False)
 
+        VirtualDesktopHelper.move_widget_to_current_desktop(self, activate=False)
         self.show()
         self.raise_()
 
     def _position_near(self, pos: QPoint):
-        screen = QGuiApplication.screenAt(pos) or QGuiApplication.primaryScreen()
+        screen = get_screen_for_point(pos)
         geom = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
 
         target_x = pos.x() + 10
         target_y = pos.y() + 10
 
         if target_x + self.width() > geom.right():
-            target_x = max(geom.left() + 10, pos.x() - self.width() - 10)
+            target_x = pos.x() - self.width() - 10
         if target_y + self.height() > geom.bottom():
-            target_y = max(geom.top() + 10, pos.y() - self.height() - 10)
+            target_y = pos.y() - self.height() - 10
 
-        self.move(target_x, target_y)
+        clamped = clamp_point_to_screen(QPoint(target_x, target_y), self.width(), self.height(), screen=screen, margin=8)
+        self.move(clamped)
 
     def _toggle_pin(self):
         self.is_pinned = not self.is_pinned
@@ -441,13 +539,22 @@ class TranslationPopup(QWidget):
         self.request_retranslate.emit(self.current_raw_text, new_source)
 
     def _copy_translation(self):
-        translated = self.dst_text_edit.toPlainText()
+        # Si la vista Markdown está activa, copiar el Markdown original preservado (con #, **, -, emojis, sangrías)
+        if self.render_markdown_mode and self.current_translated_raw:
+            translated = self.current_translated_raw
+        else:
+            translated = self.dst_text_edit.toPlainText()
         if translated:
             try:
                 pyperclip.copy(translated)
-                self.copy_btn.setText("✔ Copiado")
+                self.copy_btn.setText("Copiado")
+                self.copy_btn.setIcon(make_stroke_icon("check", "#10b981", 13))
                 from PyQt6.QtCore import QTimer
-                QTimer.singleShot(1500, lambda: self.copy_btn.setText("📋 Copiar"))
+                btn_text = (self.theme_data or {}).get("btn_text", "#e4e4e7")
+                def _reset_copy():
+                    self.copy_btn.setText("Copiar")
+                    self.copy_btn.setIcon(make_stroke_icon("copy", btn_text, 13))
+                QTimer.singleShot(1500, _reset_copy)
             except Exception:
                 pass
 

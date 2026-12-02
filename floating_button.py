@@ -7,6 +7,7 @@ import ctypes
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QPoint
 from PyQt6.QtWidgets import QWidget, QPushButton, QHBoxLayout, QGraphicsDropShadowEffect
 from PyQt6.QtGui import QColor, QCursor, QFont, QGuiApplication
+from window_utils import VirtualDesktopHelper, get_screen_for_point, clamp_point_to_screen
 
 class FloatingTranslateButton(QWidget):
     clicked_translate = pyqtSignal(str, QPoint)
@@ -110,18 +111,21 @@ class FloatingTranslateButton(QWidget):
 
         self.selected_text = text.strip()
 
-        # Posicionar discretamente cerca del cursor
+        # Posicionar discretamente cerca del cursor (soporte multi-pantalla con coordenadas negativas)
         target_x = x + 12
         target_y = y - 40
 
-        screen = QGuiApplication.screenAt(QPoint(x, y)) or QGuiApplication.primaryScreen()
+        screen = get_screen_for_point(QPoint(x, y))
         if screen:
             geom = screen.availableGeometry()
             if target_x + self.width() > geom.right():
                 target_x = x - self.width() - 8
             if target_y < geom.top():
                 target_y = y + 20
+            clamped = clamp_point_to_screen(QPoint(target_x, target_y), self.width(), self.height(), screen=screen, margin=4)
+            target_x, target_y = clamped.x(), clamped.y()
 
+        VirtualDesktopHelper.move_widget_to_current_desktop(self, activate=False)
         self.move(target_x, target_y)
         self.show()
         self.raise_()

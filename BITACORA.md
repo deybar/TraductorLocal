@@ -63,6 +63,16 @@ flowchart LR
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y versionado semántico.
 
+### [1.3.0] - 2026-12-02
+#### Añadido / Mejorado
+- **Traducción con Preservación de Formato Markdown (`translator_engine.py`):** Conserva sangrías anidadas, encabezados (`#`), viñetas (`-`, `*`, `•`), listas numeradas, checklists (`- [ ]`), citas (`>`), separadores (`---`), emojis iniciales/internos, código inline (`` `...` ``), URLs, bloques de código (` ``` `), etiquetas en negrita (`**Etiqueta:**`) y tablas Markdown (`|...|`).
+- **Extracción HTML Enriquecido del Portapapeles (`mouse_monitor.py`):** Lectura nativa de `HTML Format` (`CF_HTML`) en Windows para reconstruir automáticamente el Markdown al seleccionar texto formateado desde navegadores web (GitHub, Notion, ChatGPT, Confluence, etc.) donde el texto plano pierde la estructura.
+- **Renderizado Markdown y Botón `MD` en Popup (`popup_window.py`):** Detección y renderizado automático con `setMarkdown()`, auto-ajuste de tamaño para listas/bloques, botón **`MD`** para alternar entre vista formateada y texto crudo, y botón **`Copiar`** que copia el Markdown íntegro preservado.
+- **Iconos Minimalistas en Trazos (`icons.py`) y Multi-Pantalla / Escritorios Virtuales (`window_utils.py`, `floating_button.py`, `popup_window.py`):** Iconos vectoriales 2× DPI (`swap`, `copy`/`check`, `pin`, `close`), recorte seguro en los 4 bordes para monitores secundarios con coordenadas negativas y rescate automático de ventana.
+
+#### Corregido
+- **Truncamiento de Oraciones Múltiples (`translator_engine.py`):** Añadido `split_sentences()` (EN y ES) para traducir oración por oración en un solo lote (`translate_batch`, `beam_size=3`) evitando que CTranslate2 corte el texto tras el primer punto.
+
 ### [1.2.0] - 2026-11-20
 #### Mejorado
 - **Arranque Directo CTranslate2 + SentencePiece:** Carga directa de modelos desde disco sin importar `torch` o `stanza` durante la inferencia, reduciendo significativamente el consumo de RAM y tiempo de inicio.

@@ -5,12 +5,94 @@ sin importar paquetes pesados (torch/stanza) en tiempo de ejecución.
 """
 
 import os
+import re
 import json
 import threading
 from pathlib import Path
 from typing import Tuple, Optional, Callable, Dict, List
 import ctranslate2
 import sentencepiece as spm
+
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-ZÁÉÍÓÚÑ0-9\"'“‘(¿¡])")
+
+# Prefijos estructurales de Markdown, sangrías, viñetas, listas numeradas, tareas y emojis iniciales
+_EMOJI_CHAR_CLASS = (
+    r"[\U0001F300-\U0001FAFF\U00002600-\U000027BF\U00002300-\U000023FF"
+    r"\u2B00-\u2BFF\u2190-\u21FF\u25A0-\u25FF\u2700-\u27BF]"
+)
+_LEADING_PREFIX_RE = re.compile(
+    r"^(?P<indent>[ \t]*)"
+    r"(?P<md>(?:(?:#{1,6}\s+)|(?:(?:>\s*)+)|(?:[-*+•▪▫◦]\s+\[[ xX]\]\s+)|(?:[-*+•▪▫◦]\s+)|(?:\d+[.)]\s+))*)"
+    r"(?P<emoji>(?:" + _EMOJI_CHAR_CLASS + r"(?:\ufe0f|\u200d" + _EMOJI_CHAR_CLASS + r")*\s*)*)"
+)
+_INLINE_PROTECT_RE = re.compile(
+    r"(`[^`\n]+`|https?://[^\s)\]>]+|"
+    + _EMOJI_CHAR_CLASS
+    + r"(?:\ufe0f|\u200d"
+    + _EMOJI_CHAR_CLASS
+    + r")*)"
+)
+_BOLD_LABEL_RE = re.compile(r"^\*\*([^*\n]+?)\*\*(\s*[:\-–—]\s*)(.+)$")
+_TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:\-\|]+\|?\s*$")
+_HR_RE = re.compile(r"^\s*(?:[-*_]){3,}\s*$")
+
+
+def _protect_inline_tokens(text: str) -> Tuple[str, Dict[str, str]]:
+    """Protege código inline (`...`), URLs y emojis con marcadores seguros ZTOK{i}Z."""
+    mapping: Dict[str, str] = {}
+
+    def _repl(match):
+        key = f"ZTOK{len(mapping)}Z"
+        mapping[key] = match.group(0)
+        return key
+
+    return _INLINE_PROTECT_RE.sub(_repl, text), mapping
+
+
+def _restore_inline_tokens(text: str, mapping: Dict[str, str]) -> str:
+    if not mapping:
+        return text
+    out = text
+    for key, val in mapping.items():
+        # Tolerar cambios de mayúsculas/minúsculas o espacios accidentales en el token
+        out = re.sub(rf"\b{re.escape(key)}\b", lambda _m, v=val: v, out, flags=re.IGNORECASE)
+    return out
+
+
+def split_sentences(text: str) -> List[str]:
+    """
+    Divide una línea en oraciones individuales para evitar que CTranslate2/Argos
+    trunque el texto tras el primer punto en selecciones de múltiples oraciones.
+    """
+    clean = " ".join((text or "").split()).strip()
+    if not clean:
+        return []
+    protected = (
+        clean.replace("e.g.", "e_g_")
+        .replace("i.e.", "i_e_")
+        .replace("Dr.", "Dr_")
+        .replace("Mr.", "Mr_")
+        .replace("Mrs.", "Mrs_")
+        .replace("Ms.", "Ms_")
+        .replace("Sr.", "Sr_")
+        .replace("Sra.", "Sra_")
+        .replace("vs.", "vs_")
+    )
+    parts = [p.strip() for p in _SENTENCE_SPLIT_RE.split(protected) if p.strip()]
+    restored = [
+        p.replace("e_g_", "e.g.")
+        .replace("i_e_", "i.e.")
+        .replace("Dr_", "Dr.")
+        .replace("Mr_", "Mr.")
+        .replace("Mrs_", "Mrs.")
+        .replace("Ms_", "Ms.")
+        .replace("Sr_", "Sr.")
+        .replace("Sra_", "Sra.")
+        .replace("vs_", "vs.")
+        for p in parts
+    ]
+    return restored if restored else [clean]
 
 
 class _FastSentencePieceTokenizer:
@@ -221,14 +303,18 @@ class LocalTranslator:
 
     def translate(self, text: str, force_source: Optional[str] = None) -> Tuple[str, str, str]:
         """
-        Traduce el texto localmente por lotes (batch) conservando saltos de línea.
+        Traduce el texto localmente por lotes (batch) preservando formato Markdown:
+        - Sangrías, encabezados (#), viñetas (-, *, •), listas numeradas (1.), tareas (- [ ]), citas (>)
+        - Emojis iniciales e internos, código inline (`...`), bloques de código (```...```), URLs y tablas (|...|)
+        - Etiquetas en negrita (**Etiqueta:** texto)
         Retorna: (texto_traducido, idioma_origen, idioma_destino)
         """
         if not text or not text.strip():
             return "", "en", "es"
 
-        clean_text = text.strip()
-        source_lang = force_source if force_source in ("en", "es") else self.detect_language(clean_text)
+        # Mantener sangría inicial en las líneas; solo limpiar saltos de línea extremos
+        raw_text = text.strip("\r\n")
+        source_lang = force_source if force_source in ("en", "es") else self.detect_language(raw_text)
         target_lang = "es" if source_lang == "en" else "en"
 
         if not self.is_ready:
@@ -244,24 +330,140 @@ class LocalTranslator:
                 tokenizer = self._es_en_tokenizer
                 translator = self._es_en_translator
 
-            lines = clean_text.split("\n")
-            non_empty_indices = []
-            batch_tokens = []
+            lines = raw_text.replace("\r\n", "\n").split("\n")
+
+            # Cada segmento traducible registra cómo reconstruirse en su línea destino
+            batch_tokens: List[List[str]] = []
+            segment_specs: List[Dict[str, object]] = []
+            # Estructura por línea para reconstrucción fiel
+            line_plans: List[Dict[str, object]] = []
+
+            in_code_block = False
+
+            def _enqueue_text(line_idx: int, slot: str, raw_piece: str):
+                protected, mapping = _protect_inline_tokens(raw_piece)
+                sents = split_sentences(protected)
+                if not sents:
+                    return
+                for sent in sents:
+                    segment_specs.append({
+                        "line_idx": line_idx,
+                        "slot": slot,
+                        "mapping": mapping,
+                    })
+                    batch_tokens.append(tokenizer.encode(sent))
 
             for idx, line in enumerate(lines):
                 stripped = line.strip()
-                if stripped:
-                    non_empty_indices.append(idx)
-                    batch_tokens.append(tokenizer.encode(stripped))
 
-            translated_lines = [""] * len(lines)
+                # 1. Bloques de código delimitados (```): preservar intactos
+                if stripped.startswith("```"):
+                    in_code_block = not in_code_block
+                    line_plans.append({"kind": "verbatim", "text": line})
+                    continue
+
+                if in_code_block or not stripped or _HR_RE.match(line):
+                    line_plans.append({"kind": "verbatim", "text": line})
+                    continue
+
+                # 2. Tablas Markdown (| col1 | col2 |)
+                if stripped.startswith("|") and stripped.endswith("|") and stripped.count("|") >= 2:
+                    if _TABLE_SEP_RE.match(stripped):
+                        line_plans.append({"kind": "verbatim", "text": line})
+                        continue
+                    indent = line[: len(line) - len(line.lstrip(" \t"))]
+                    cells = [c.strip() for c in stripped.strip("|").split("|")]
+                    plan = {"kind": "table", "indent": indent, "cells": [[] for _ in cells], "raw_cells": cells}
+                    line_plans.append(plan)
+                    for c_idx, cell in enumerate(cells):
+                        if cell and not _TABLE_SEP_RE.match(cell):
+                            _enqueue_text(idx, f"cell_{c_idx}", cell)
+                    continue
+
+                # 3. Extraer sangría + prefijo Markdown (#, -, *, 1., >, - [x]) + emojis iniciales
+                m = _LEADING_PREFIX_RE.match(line)
+                prefix = m.group(0) if m else ""
+                body = line[len(prefix):]
+
+                if not body.strip():
+                    line_plans.append({"kind": "verbatim", "text": line})
+                    continue
+
+                # 4. Patrón frecuente en Markdown: **Etiqueta:** descripción
+                bm = _BOLD_LABEL_RE.match(body.strip())
+                if bm:
+                    label_txt, sep_txt, rest_txt = bm.group(1), bm.group(2), bm.group(3)
+                    line_plans.append({
+                        "kind": "bold_label",
+                        "prefix": prefix,
+                        "sep": sep_txt,
+                        "label_parts": [],
+                        "rest_parts": [],
+                    })
+                    _enqueue_text(idx, "label", label_txt)
+                    _enqueue_text(idx, "rest", rest_txt)
+                    continue
+
+                # 5. Línea estándar (conservando negrita total **...** si envuelve toda la línea)
+                body_strip = body.strip()
+                wrap_start, wrap_end = "", ""
+                if body_strip.startswith("**") and body_strip.endswith("**") and len(body_strip) > 4 and body_strip.count("**") == 2:
+                    wrap_start, wrap_end = "**", "**"
+                    body_strip = body_strip[2:-2].strip()
+                elif body_strip.startswith("*") and body_strip.endswith("*") and len(body_strip) > 2 and body_strip.count("*") == 2:
+                    wrap_start, wrap_end = "*", "*"
+                    body_strip = body_strip[1:-1].strip()
+
+                line_plans.append({
+                    "kind": "normal",
+                    "prefix": prefix,
+                    "wrap_start": wrap_start,
+                    "wrap_end": wrap_end,
+                    "parts": [],
+                })
+                _enqueue_text(idx, "body", body_strip)
+
             if batch_tokens:
-                results = translator.translate_batch(batch_tokens, beam_size=2)
-                for idx, res in zip(non_empty_indices, results):
+                results = translator.translate_batch(batch_tokens, beam_size=3)
+                for spec, res in zip(segment_specs, results):
                     hyp = res.hypotheses[0]
-                    translated_lines[idx] = tokenizer.decode(hyp).strip()
+                    part = tokenizer.decode(hyp).strip()
+                    part = _restore_inline_tokens(part, spec["mapping"])
+                    if not part:
+                        continue
+                    plan = line_plans[spec["line_idx"]]
+                    slot = spec["slot"]
+                    if plan["kind"] == "normal":
+                        plan["parts"].append(part)
+                    elif plan["kind"] == "bold_label":
+                        if slot == "label":
+                            plan["label_parts"].append(part)
+                        else:
+                            plan["rest_parts"].append(part)
+                    elif plan["kind"] == "table" and isinstance(slot, str) and slot.startswith("cell_"):
+                        c_idx = int(slot.split("_", 1)[1])
+                        plan["cells"][c_idx].append(part)
 
-            final_result = "\n".join(translated_lines)
+            out_lines: List[str] = []
+            for plan in line_plans:
+                kind = plan["kind"]
+                if kind == "verbatim":
+                    out_lines.append(plan["text"])
+                elif kind == "normal":
+                    body_tr = " ".join(plan["parts"]).strip()
+                    out_lines.append(f"{plan['prefix']}{plan['wrap_start']}{body_tr}{plan['wrap_end']}")
+                elif kind == "bold_label":
+                    lbl_tr = " ".join(plan["label_parts"]).strip()
+                    rest_tr = " ".join(plan["rest_parts"]).strip()
+                    out_lines.append(f"{plan['prefix']}**{lbl_tr}**{plan['sep']}{rest_tr}")
+                elif kind == "table":
+                    rendered_cells = [
+                        (" ".join(parts).strip() if parts else raw)
+                        for parts, raw in zip(plan["cells"], plan["raw_cells"])
+                    ]
+                    out_lines.append(f"{plan['indent']}| " + " | ".join(rendered_cells) + " |")
+
+            final_result = "\n".join(out_lines)
             return final_result, source_lang, target_lang
 
         except Exception as e:

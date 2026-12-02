@@ -19,9 +19,14 @@ If Not FSO.FileExists(strPython) Then
     strPython = "pythonw.exe"
 End If
 
-' 0 = vbHide (Completamente invisible, sin consola CMD), False = No esperar
+' pythonw.exe no abre consola CMD; usar 1 (vbNormalFocus) evita enviar SW_HIDE a la ventana GUI de Qt.
+' Solo ocultar (0 = vbHide) si se cae al fallback de python.exe con consola.
+intWindowStyle = 1
+If InStr(1, LCase(strPython), "pythonw.exe") = 0 Then
+    intWindowStyle = 0
+End If
 strCommand = Chr(34) & strPython & Chr(34) & " " & Chr(34) & strAppDir & "\main.py" & Chr(34)
-WshShell.Run strCommand, 0, False
+WshShell.Run strCommand, intWindowStyle, False
 
 Set WshShell = Nothing
 Set FSO = Nothing

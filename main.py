@@ -45,6 +45,7 @@ from mouse_monitor import SelectionMonitor
 from floating_button import FloatingTranslateButton
 from popup_window import TranslationPopup
 from theme_config import THEMES, load_config, save_config, get_theme_data
+from window_utils import VirtualDesktopHelper, ensure_widget_on_screen
 
 SOCKET_NAME = "TraductorLocal_SingleInstance_2026"
 
@@ -59,8 +60,14 @@ def ensure_single_instance(app, on_activate_cb, on_quit_cb=None) -> bool:
     if test_socket.waitForConnected(800):
         logger.info("Ya existe otra instancia en ejecución. Enviando comando de activación...")
         test_socket.write(b"ACTIVATE")
-        test_socket.waitForBytesWritten(400)
+        test_socket.flush()
+        test_socket.waitForBytesWritten(500)
+        # Esperar confirmación (ACK) o cierre del servidor para evitar cerrar el Named Pipe
+        # antes de que la instancia existente alcance a leer el comando en Windows.
+        test_socket.waitForReadyRead(500)
         test_socket.disconnectFromServer()
+        if test_socket.state() != QLocalSocket.LocalSocketState.UnconnectedState:
+            test_socket.waitForDisconnected(300)
         return False
 
     # Limpiar posibles sockets huérfanos tras cierres forzados
@@ -68,20 +75,31 @@ def ensure_single_instance(app, on_activate_cb, on_quit_cb=None) -> bool:
     server = QLocalServer()
     if server.listen(SOCKET_NAME):
         def handle_connection():
-            client = server.nextPendingConnection()
-            if client:
-                if client.bytesAvailable() > 0 or client.waitForReadyRead(300):
-                    data = client.readAll().data().decode("utf-8", errors="ignore")
-                    if "QUIT" in data:
-                        logger.info("Recibida orden de cierre remoto (QUIT).")
-                        if on_quit_cb:
-                            on_quit_cb()
-                        else:
-                            app.quit()
-                    elif "ACTIVATE" in data:
-                        logger.info("Recibida petición de activación desde otra instancia. Mostrando ventana...")
+            while server.hasPendingConnections():
+                client = server.nextPendingConnection()
+                if not client:
+                    continue
+                try:
+                    if client.bytesAvailable() > 0 or client.waitForReadyRead(500):
+                        data = client.readAll().data().decode("utf-8", errors="ignore")
+                        client.write(b"OK")
+                        client.flush()
+                        client.waitForBytesWritten(200)
+                        if "QUIT" in data:
+                            logger.info("Recibida orden de cierre remoto (QUIT).")
+                            if on_quit_cb:
+                                on_quit_cb()
+                            else:
+                                app.quit()
+                        elif "ACTIVATE" in data:
+                            logger.info("Recibida petición de activación desde otra instancia. Mostrando ventana...")
+                            on_activate_cb()
+                    else:
+                        logger.warning("Conexión IPC recibida sin datos; activando ventana por defecto.")
                         on_activate_cb()
-                client.disconnectFromServer()
+                finally:
+                    client.disconnectFromServer()
+                    client.deleteLater()
         server.newConnection.connect(handle_connection)
         app._instance_server = server
         return True
@@ -98,11 +116,12 @@ class MainWindow(QWidget):
     theme_updated = pyqtSignal(dict)
     opacity_updated = pyqtSignal(int)
 
-    def __init__(self, translator: LocalTranslator, config: dict, on_minimize_to_tray_cb):
+    def __init__(self, translator: LocalTranslator, config: dict, on_minimize_to_tray_cb, on_quit_cb=None):
         super().__init__()
         self.translator = translator
         self.config = config
         self.on_minimize_to_tray_cb = on_minimize_to_tray_cb
+        self.on_quit_cb = on_quit_cb
 
         self.setWindowTitle("Traductor Local Offline (EN ➔ ES / ES ➔ EN)")
         self.setWindowIcon(QIcon(create_tray_icon_pixmap()))
@@ -197,6 +216,10 @@ class MainWindow(QWidget):
         self.btn_minimize.clicked.connect(self.hide)
         btn_row.addWidget(self.btn_minimize)
         btn_row.addStretch()
+
+        self.btn_quit = QPushButton("Salir", self)
+        self.btn_quit.clicked.connect(self._request_quit)
+        btn_row.addWidget(self.btn_quit)
         main_layout.addLayout(btn_row)
 
         self.res_lbl = QLabel("Resultado:")
@@ -329,6 +352,12 @@ class MainWindow(QWidget):
         res, src, dst = self.translator.translate(txt)
         QTimer.singleShot(0, lambda: self.output_edit.setPlainText(f"[{src.upper()} ➔ {dst.upper()}]\n{res}"))
 
+    def _request_quit(self):
+        if self.on_quit_cb:
+            self.on_quit_cb()
+        else:
+            QApplication.quit()
+
     def closeEvent(self, event: QCloseEvent):
         event.ignore()
         self.hide()
@@ -368,7 +397,8 @@ class ApplicationManager:
         self.main_window = MainWindow(
             self.translator,
             self.config,
-            on_minimize_to_tray_cb=self._show_tray_hint
+            on_minimize_to_tray_cb=self._show_tray_hint,
+            on_quit_cb=self._quit
         )
 
         # Conectar cambios de tema y opacidad en vivo
@@ -394,9 +424,30 @@ class ApplicationManager:
 
     def activate_main_window(self):
         """Restaura y enfoca la ventana principal cuando se intenta abrir una segunda instancia."""
+        ensure_widget_on_screen(self.main_window, prefer_cursor_screen=True, bottom_docked=False)
+        VirtualDesktopHelper.move_widget_to_current_desktop(self.main_window, activate=True)
+        self.main_window.setWindowState(
+            (self.main_window.windowState() & ~Qt.WindowState.WindowMinimized)
+            | Qt.WindowState.WindowActive
+        )
+        self.main_window.show()
         self.main_window.showNormal()
         self.main_window.raise_()
         self.main_window.activateWindow()
+        # En Windows, evitar que la ventana quede detrás de otras al activarse desde otro proceso
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                hwnd = int(self.main_window.winId())
+                HWND_TOPMOST = -1
+                HWND_NOTOPMOST = -2
+                SWP_NOMOVE = 0x0002
+                SWP_NOSIZE = 0x0001
+                SWP_SHOWWINDOW = 0x0040
+                ctypes.windll.user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+                ctypes.windll.user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+            except Exception:
+                pass
 
     def _handle_theme_change(self, theme_data: dict):
         self.active_theme = theme_data
@@ -503,9 +554,7 @@ class ApplicationManager:
         self.monitor.start()
         self.translator.initialize_models_async()
 
-        self.main_window.show()
-        self.main_window.raise_()
-        self.main_window.activateWindow()
+        self.activate_main_window()
 
         logger.info("Aplicación iniciada. Esperando interacciones...")
         return self.app.exec()
