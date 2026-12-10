@@ -9,7 +9,7 @@ import re
 import json
 import threading
 from pathlib import Path
-from typing import Tuple, Optional, Callable, Dict, List
+from typing import Tuple, Optional, Callable, Dict, List, Any
 import ctranslate2
 import sentencepiece as spm
 
@@ -172,8 +172,15 @@ def _build_tokenizer_for_pkg_dir(pkg_dir: Path, from_code: str, to_code: str):
 
 
 class LocalTranslator:
-    def __init__(self, on_status_changed: Optional[Callable[[str], None]] = None):
+    def __init__(
+        self,
+        on_status_changed: Optional[Callable[[str], None]] = None,
+        glossary_manager: Optional[Any] = None,
+        protect_glossary_terms: bool = False,
+    ):
         self.on_status_changed = on_status_changed
+        self.glossary_manager = glossary_manager
+        self.protect_glossary_terms = bool(protect_glossary_terms)
         self.is_ready = False
         self.is_loading = False
 
@@ -184,6 +191,30 @@ class LocalTranslator:
         self._es_en_translator = None
 
         self._lock = threading.Lock()
+
+    def set_glossary_manager(self, manager: Optional[Any]):
+        self.glossary_manager = manager
+
+    def set_protect_glossary_terms(self, enabled: bool):
+        self.protect_glossary_terms = bool(enabled)
+
+    def _protect_glossary_in_text(self, text: str, mapping: Dict[str, str]) -> str:
+        if not (self.protect_glossary_terms and self.glossary_manager and text):
+            return text
+        entries = self.glossary_manager.list_entries(only_enabled=True)
+        terms = [e["term"] for e in entries if e.get("term") and len(e["term"].strip()) >= 2]
+        if not terms:
+            return text
+        terms.sort(key=len, reverse=True)
+        out = text
+        for term in terms[:150]:
+            pat = re.compile(rf"(?<!\w){re.escape(term)}(?!\w)", re.IGNORECASE)
+            def _repl(match, original_term=term):
+                key = f"ZGLOS{len(mapping)}Z"
+                mapping[key] = match.group(0) if original_term.islower() else original_term
+                return key
+            out = pat.sub(_repl, out)
+        return out
 
     def update_status(self, msg: str):
         if self.on_status_changed:
@@ -342,6 +373,7 @@ class LocalTranslator:
 
             def _enqueue_text(line_idx: int, slot: str, raw_piece: str):
                 protected, mapping = _protect_inline_tokens(raw_piece)
+                protected = self._protect_glossary_in_text(protected, mapping)
                 sents = split_sentences(protected)
                 if not sents:
                     return

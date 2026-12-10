@@ -63,6 +63,12 @@ flowchart LR
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y versionado semántico.
 
+### [1.4.0] - 2026-12-10
+#### Añadido / Mejorado
+- **Biblioteca Compartida de Glosario (`glossary_manager.py`, `glossary_dialog.py`, `translator_engine.py`, `main.py`):** Acceso directo desde la ventana principal a la biblioteca externa de la suite (`%LOCALAPPDATA%\SuiteIALocal\glosario\biblioteca_glosario.json`, exportable e importable) y opción `Conservar términos del glosario sin traducir` (`protect_glossary_terms`) mediante marcadores seguros `ZGLOS{i}Z`.
+- **Modo Incógnito y Telemetría de Estado (`main.py`):** Opción en bandeja para ocultar alertas/notificaciones (`is_incognito`) y publicación atómica de estado (`active`/`paused`/`closed`) en `%LOCALAPPDATA%\SuiteIALocal\status_traductor_local.json` hacia el Widget Lanzador.
+- **Guardián de Seguridad Pre-Commit (`scripts/security_precommit_check.py`, `.gitignore`):** Reglas estandarizadas contra fugas de configuración personal, glosarios privados, logs o secretos.
+
 ### [1.3.0] - 2026-12-02
 #### Añadido / Mejorado
 - **Traducción con Preservación de Formato Markdown (`translator_engine.py`):** Conserva sangrías anidadas, encabezados (`#`), viñetas (`-`, `*`, `•`), listas numeradas, checklists (`- [ ]`), citas (`>`), separadores (`---`), emojis iniciales/internos, código inline (`` `...` ``), URLs, bloques de código (` ``` `), etiquetas en negrita (`**Etiqueta:**`) y tablas Markdown (`|...|`).
