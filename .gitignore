@@ -30,6 +30,8 @@ grabaciones/
 transcripciones/*
 !transcripciones/.gitkeep
 traducciones/
+historial/
+historial_traducciones.md
 
 # Configuración personal y secretos locales
 config.json

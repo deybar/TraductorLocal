@@ -3,5 +3,8 @@
     "opacity": 94,
     "icon_size": 26,
     "glossary_library_path": "",
-    "protect_glossary_terms": false
+    "protect_glossary_terms": false,
+    "history_enabled": true,
+    "history_file": "",
+    "global_hotkey": "Ctrl+Alt+T"
 }
