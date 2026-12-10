@@ -106,7 +106,9 @@ THEMES = {
 DEFAULT_CONFIG = {
     "theme": "Oscuro Clásico (Carbón)",
     "opacity": 94,
-    "icon_size": 26
+    "icon_size": 26,
+    "glossary_library_path": "",
+    "protect_glossary_terms": False
 }
 
 def load_config() -> dict:
