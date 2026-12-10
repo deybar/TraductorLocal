@@ -11,6 +11,8 @@ Incluye:
 
 import os
 import sys
+import json
+import time
 import threading
 import logging
 
@@ -35,7 +37,7 @@ from PyQt6.QtCore import Qt, QObject, pyqtSignal, QPoint, QTimer
 from PyQt6.QtWidgets import (
     QApplication, QSystemTrayIcon, QMenu, QWidget,
     QVBoxLayout, QHBoxLayout, QTextEdit, QPushButton, QLabel,
-    QFrame, QComboBox, QSlider, QGroupBox
+    QFrame, QComboBox, QSlider, QGroupBox, QCheckBox
 )
 from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QFont, QCloseEvent
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
@@ -46,6 +48,8 @@ from floating_button import FloatingTranslateButton
 from popup_window import TranslationPopup
 from theme_config import THEMES, load_config, save_config, get_theme_data
 from window_utils import VirtualDesktopHelper, ensure_widget_on_screen
+from glossary_manager import GlossaryManager
+from glossary_dialog import GlossaryDialog
 
 SOCKET_NAME = "TraductorLocal_SingleInstance_2026"
 
@@ -116,10 +120,13 @@ class MainWindow(QWidget):
     theme_updated = pyqtSignal(dict)
     opacity_updated = pyqtSignal(int)
 
-    def __init__(self, translator: LocalTranslator, config: dict, on_minimize_to_tray_cb, on_quit_cb=None):
+    def __init__(self, translator: LocalTranslator, config: dict, on_minimize_to_tray_cb, on_quit_cb=None, glossary_manager=None):
         super().__init__()
         self.translator = translator
         self.config = config
+        self.glossary_manager = glossary_manager if glossary_manager is not None else GlossaryManager(
+            self.config.get("glossary_library_path") or None
+        )
         self.on_minimize_to_tray_cb = on_minimize_to_tray_cb
         self.on_quit_cb = on_quit_cb
 
@@ -196,6 +203,18 @@ class MainWindow(QWidget):
         opacity_row.addWidget(self.opacity_val_lbl)
         config_layout.addLayout(opacity_row)
 
+        # Biblioteca de Glosario compartida + opción de conservar términos sin traducir
+        glossary_row = QHBoxLayout()
+        self.btn_glossary = QPushButton("📖 Biblioteca de Glosario...", self)
+        self.btn_glossary.clicked.connect(self._open_glossary_dialog)
+        glossary_row.addWidget(self.btn_glossary)
+
+        self.chk_protect_glossary = QCheckBox("Conservar términos del glosario sin traducir", self)
+        self.chk_protect_glossary.setChecked(bool(self.config.get("protect_glossary_terms", False)))
+        self.chk_protect_glossary.toggled.connect(self._on_protect_glossary_toggled)
+        glossary_row.addWidget(self.chk_protect_glossary, 1)
+        config_layout.addLayout(glossary_row)
+
         main_layout.addWidget(self.config_box)
 
         # --- SECCIÓN: PRUEBA MANUAL DE TRADUCCIÓN ---
@@ -242,6 +261,24 @@ class MainWindow(QWidget):
         self.opacity_val_lbl.setText(f"{val}%")
         save_config(self.config)
         self.opacity_updated.emit(val)
+
+    def _on_protect_glossary_toggled(self, checked: bool):
+        self.config["protect_glossary_terms"] = bool(checked)
+        save_config(self.config)
+        self.translator.set_protect_glossary_terms(bool(checked))
+
+    def _open_glossary_dialog(self):
+        theme_map = {
+            "Oscuro Clásico (Carbón)": "dark_carbon",
+            "Oscuro Gris (Grafito / Slate)": "dark_slate",
+            "Oscuro Café (Moca Cálido)": "dark_mocha",
+            "Oscuro Noche (Midnight Azul)": "midnight",
+            "Claro Suave (Nord Minimal)": "nord_light",
+        }
+        t_key = theme_map.get(self.config.get("theme", ""), "dark_carbon")
+        dlg = GlossaryDialog(self.glossary_manager, theme_key=t_key)
+        dlg.library_changed.connect(lambda: self.translator.set_glossary_manager(self.glossary_manager))
+        dlg.exec()
 
     def apply_theme(self, theme: dict):
         bg = theme.get("bg", "#18181b")
@@ -384,11 +421,20 @@ class ApplicationManager:
         self.app = app
         self.config = load_config()
         self.active_theme = get_theme_data(self.config.get("theme", "Oscuro Clásico (Carbón)"))
+        self.is_incognito = False
+        self._runtime_status_path = self._get_runtime_status_path()
 
         self.bridge = SignalBridge()
 
+        # Biblioteca compartida de glosario (externa al repositorio)
+        self.glossary_manager = GlossaryManager(self.config.get("glossary_library_path") or None)
+
         # Componentes
-        self.translator = LocalTranslator(on_status_changed=self._on_translator_status)
+        self.translator = LocalTranslator(
+            on_status_changed=self._on_translator_status,
+            glossary_manager=self.glossary_manager,
+            protect_glossary_terms=bool(self.config.get("protect_glossary_terms", False)),
+        )
         self.floating_btn = FloatingTranslateButton(theme_data=self.active_theme)
         self.popup = TranslationPopup(
             theme_data=self.active_theme,
@@ -398,7 +444,8 @@ class ApplicationManager:
             self.translator,
             self.config,
             on_minimize_to_tray_cb=self._show_tray_hint,
-            on_quit_cb=self._quit
+            on_quit_cb=self._quit,
+            glossary_manager=self.glossary_manager,
         )
 
         # Conectar cambios de tema y opacidad en vivo
@@ -421,9 +468,65 @@ class ApplicationManager:
         )
 
         self._setup_tray()
+        self._publish_runtime_status()
+
+    @staticmethod
+    def _get_runtime_status_path() -> str:
+        base_dir = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        status_dir = os.path.join(base_dir, "SuiteIALocal")
+        try:
+            os.makedirs(status_dir, exist_ok=True)
+        except Exception:
+            pass
+        return os.path.join(status_dir, "status_traductor_local.json")
+
+    def _publish_runtime_status(self, state_override: str = ""):
+        if not self._runtime_status_path:
+            return
+        if state_override:
+            state_val = state_override
+        elif not self.monitor.enabled:
+            state_val = "paused"
+        else:
+            state_val = "active"
+        payload = {
+            "app_id": "traductor_local",
+            "state": state_val,
+            "elapsed_seconds": 0,
+            "is_paused": bool(not self.monitor.enabled),
+            "is_incognito": bool(self.is_incognito),
+            "bg_jobs": 0,
+            "pid": os.getpid(),
+            "updated_at": time.time(),
+        }
+        tmp_path = f"{self._runtime_status_path}.tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh)
+            os.replace(tmp_path, self._runtime_status_path)
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+
+    def enter_incognito_mode(self):
+        self.is_incognito = True
+        self.main_window.hide()
+        self.floating_btn.hide_button()
+        if hasattr(self, "tray") and self.tray:
+            self.tray.setToolTip("Traductor Local")
+        self._publish_runtime_status()
+        logger.info("Modo incógnito activado en Traductor Local.")
 
     def activate_main_window(self):
         """Restaura y enfoca la ventana principal cuando se intenta abrir una segunda instancia."""
+        if self.is_incognito:
+            self.is_incognito = False
+            if hasattr(self, "tray") and self.tray:
+                self.tray.setToolTip("Traductor Local Offline (EN ➔ ES / ES ➔ EN)")
+            self._publish_runtime_status()
         ensure_widget_on_screen(self.main_window, prefer_cursor_screen=True, bottom_docked=False)
         VirtualDesktopHelper.move_widget_to_current_desktop(self.main_window, activate=True)
         self.main_window.setWindowState(
@@ -456,6 +559,8 @@ class ApplicationManager:
         self.tray.setIcon(QIcon(create_tray_icon_pixmap(theme_data.get("badge_bg", "#27272a"))))
 
     def _show_tray_hint(self):
+        if self.is_incognito:
+            return
         self.tray.showMessage(
             "Traductor Local",
             "El traductor sigue funcionando en segundo plano. Selecciona texto en cualquier ventana para traducir.",
@@ -476,6 +581,9 @@ class ApplicationManager:
 
         show_action = menu.addAction("Abrir configuración y traductor...")
         show_action.triggered.connect(self.activate_main_window)
+
+        incog_action = menu.addAction("🕶️ Modo Incógnito (Ocultar alertas)")
+        incog_action.triggered.connect(self.enter_incognito_mode)
 
         menu.addSeparator()
 
@@ -513,6 +621,7 @@ class ApplicationManager:
             self.toggle_action.setText("Pausar captura de ratón")
             self.status_action.setText("🟢 Monitoreo de ratón activo")
             logger.info("Monitoreo de ratón reanudado por el usuario.")
+        self._publish_runtime_status()
 
     def _handle_selection(self, text: str, x: int, y: int):
         if not text or len(text.strip()) < 1:
@@ -561,6 +670,7 @@ class ApplicationManager:
 
     def _quit(self):
         logger.info("Cerrando Traductor Local...")
+        self._publish_runtime_status(state_override="closed")
         self.monitor.stop()
         self.app.quit()
 
