@@ -22,8 +22,8 @@ El proyecto proporciona traducción neuronal instantánea (Inglés ↔ Español)
 
 | ID | Área | Descripción de la Oportunidad / Deuda | Prioridad |
 |---|---|---|---|
-| **DT-TL01** | **Historial / Memoria** | Las traducciones actuales se descartan al cerrar el popup. No existe persistencia en `historial/` en Markdown o JSON. | **Media** |
-| **DT-TL02** | **Atajos de Teclado** | Falta soporte para traducción directa mediante atajo de teclado global (ej. `Ctrl+C+C` o `Alt+T`) sin requerir clic en el botón flotante. | **Media** |
+| **DT-TL01** | **Historial / Memoria** | Persistencia opcional automática en `%LOCALAPPDATA%\SuiteIALocal\historial_traducciones.md` con formato Markdown y consulta rápida. | **Resuelto (v1.5.0 / Issue #1)** |
+| **DT-TL02** | **Atajos de Teclado** | Atajo global configurable (`Ctrl+Alt+T`, `Ctrl+Shift+T`, `Ctrl+Alt+Q`, `Desactivado`) mediante `GlobalHotkeyManager` para traducir texto seleccionado sin clic flotante. | **Resuelto (v1.5.0 / Issue #1)** |
 | **DT-TL03** | **OCR de Pantalla** | No traduce texto incrustado en imágenes o interfaces que bloquean el copiado nativo. | **Baja** |
 | **DT-TL04** | **Pronunciación TTS** | Posibilidad de sintetizar el audio de la pronunciación de la frase en inglés localmente (ej: con Piper TTS o SAPI5 local). | **Baja** |
 | **DT-TL05** | **Integración Macro** | Envío de términos técnicos y glosarios traducidos hacia el futuro frontend/dashboard de la suite. | **Alta** |
@@ -46,8 +46,8 @@ flowchart LR
 - [x] Pruebas automatizadas de traducción y captura de ratón verificadas.
 
 ### 🔹 Fase 2: Atajos Globales y Memoria de Traducción
-- [ ] Atajo global de teclado configurable (ej. `Ctrl+C+C` o `Win+Alt+T`) para traducir instantáneamente la selección.
-- [ ] Módulo `TranslationHistoryManager`: registro opcional de traducciones en `historial/` con formato Markdown (`.md`) y JSON (`.json`).
+- [x] Atajo global de teclado configurable (`Ctrl+Alt+T`, `Ctrl+Shift+T`, `Ctrl+Alt+Q`) para traducir instantáneamente la selección.
+- [x] Módulo `TranslationHistoryManager`: registro opcional de traducciones en formato Markdown (`.md`) en `%LOCALAPPDATA%\SuiteIALocal\historial_traducciones.md`.
 - [ ] Función de "Favoritos" o "Vocabulario Guardado" para estudio de idiomas.
 
 ### 🔹 Fase 3: Glosarios Personalizados y Audio TTS Local
@@ -62,6 +62,11 @@ flowchart LR
 ## 📝 4. Registro Histórico de Cambios (Changelog)
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y versionado semántico.
+
+### [1.5.0] - 2026-12-10
+#### Añadido (Issue #1 — Historial Markdown y Atajo Global)
+- **Historial Persistente en Markdown (`history_manager.py`, `main.py`):** Nuevo gestor thread-safe `TranslationHistoryManager` que guarda las traducciones en `%LOCALAPPDATA%\SuiteIALocal\historial_traducciones.md` (opt-out desde `Guardar historial (.md)`) con botón de apertura directa y acceso desde la bandeja.
+- **Atajo Global Configurable (`hotkey_manager.py`, `mouse_monitor.py`, `main.py`, `theme_config.py`):** Nuevo `GlobalHotkeyManager` con presets (`Ctrl+Alt+T`, `Ctrl+Shift+T`, `Ctrl+Alt+Q`, `Desactivado`) que captura de forma segura la selección activa y abre el popup o enfoca la ventana principal (`test_history_and_hotkey.py`).
 
 ### [1.4.0] - 2026-12-10
 #### Añadido / Mejorado

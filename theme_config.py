@@ -108,7 +108,10 @@ DEFAULT_CONFIG = {
     "opacity": 94,
     "icon_size": 26,
     "glossary_library_path": "",
-    "protect_glossary_terms": False
+    "protect_glossary_terms": False,
+    "history_enabled": True,
+    "history_file": "",
+    "global_hotkey": "Ctrl+Alt+T"
 }
 
 def load_config() -> dict:
