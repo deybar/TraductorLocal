@@ -10,6 +10,14 @@ venv/
 env/
 ENV/
 
+# Empaquetado / binarios locales
+dist/
+build/work/
+build/output/
+*.exe
+*.zip
+*.spec
+
 # Archivos de registro y depuración
 *.log
 *.log.*

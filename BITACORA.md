@@ -63,6 +63,11 @@ flowchart LR
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y versionado semántico.
 
+### [2.0.0-dev] - 2026-12-10
+#### Añadido (Empaquetado Windows y Producción)
+- **Soporte Modo Congelado `.exe` (`theme_config.py`, `main.py`):** Persistencia segura de `config.json` y `traductor.log` bajo `%LOCALAPPDATA%\SuiteIALocal\TraductorLocal` cuando corre compilado con PyInstaller, más bandera CLI `--version`.
+- **Pipeline de Compilación y GitHub Releases (`build/build_windows.py`, `build/installer.iss`, `.github/workflows/release-windows.yml`):** Generación reproducible de `TraductorLocal-win64-portable.zip`, instalador individual `TraductorLocal-Setup-<ver>.exe` sin permisos de Admin y `SHA256SUMS.txt` en `windows-latest`.
+
 ### [1.5.0] - 2026-12-10
 #### Añadido (Issue #1 — Historial Markdown y Atajo Global)
 - **Historial Persistente en Markdown (`history_manager.py`, `main.py`):** Nuevo gestor thread-safe `TranslationHistoryManager` que guarda las traducciones en `%LOCALAPPDATA%\SuiteIALocal\historial_traducciones.md` (opt-out desde `Guardar historial (.md)`) con botón de apertura directa y acceso desde la bandeja.
