@@ -20,6 +20,16 @@ if "--version" in sys.argv:
     print("TraductorLocal v2.0.0")
     sys.exit(0)
 
+if "--prepare-models" in sys.argv:
+    try:
+        from translator_engine import LocalTranslator
+        _prep = LocalTranslator(on_status_changed=lambda m: print(m, flush=True))
+        _prep._load_or_install_models()
+        sys.exit(0 if _prep.is_ready else 1)
+    except Exception as exc:
+        print(f"Error preparando modelos: {exc}", flush=True)
+        sys.exit(1)
+
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 APP_DIR = os.path.dirname(os.path.abspath(sys.executable if IS_FROZEN else __file__))
 if IS_FROZEN:
