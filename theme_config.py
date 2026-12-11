@@ -3,12 +3,20 @@ Gestor de Temas y Configuración Visual (Temas, Opacidad y Estilos).
 """
 
 import os
+import sys
 import json
 import logging
 
 logger = logging.getLogger("TraductorLocal.ThemeConfig")
 
-CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+if getattr(sys, "frozen", False):
+    _local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    USER_DATA_DIR = os.path.join(_local_app, "SuiteIALocal", "TraductorLocal")
+    os.makedirs(USER_DATA_DIR, exist_ok=True)
+    CONFIG_FILE = os.path.join(USER_DATA_DIR, "config.json")
+else:
+    USER_DATA_DIR = os.path.dirname(os.path.abspath(__file__))
+    CONFIG_FILE = os.path.join(USER_DATA_DIR, "config.json")
 
 THEMES = {
     "Oscuro Clásico (Carbón)": {
@@ -108,7 +116,10 @@ DEFAULT_CONFIG = {
     "opacity": 94,
     "icon_size": 26,
     "glossary_library_path": "",
-    "protect_glossary_terms": False
+    "protect_glossary_terms": False,
+    "history_enabled": True,
+    "history_file": "",
+    "global_hotkey": "Ctrl+Alt+T"
 }
 
 def load_config() -> dict:

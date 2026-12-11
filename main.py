@@ -16,12 +16,34 @@ import time
 import threading
 import logging
 
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
-os.chdir(APP_DIR)
+if "--version" in sys.argv:
+    print("TraductorLocal v2.0.0")
+    sys.exit(0)
+
+if "--prepare-models" in sys.argv:
+    try:
+        from translator_engine import LocalTranslator
+        _prep = LocalTranslator(on_status_changed=lambda m: print(m, flush=True))
+        _prep._load_or_install_models()
+        sys.exit(0 if _prep.is_ready else 1)
+    except Exception as exc:
+        print(f"Error preparando modelos: {exc}", flush=True)
+        sys.exit(1)
+
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+APP_DIR = os.path.dirname(os.path.abspath(sys.executable if IS_FROZEN else __file__))
+if IS_FROZEN:
+    _local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    USER_DATA_DIR = os.path.join(_local_app, "SuiteIALocal", "TraductorLocal")
+    os.makedirs(USER_DATA_DIR, exist_ok=True)
+else:
+    USER_DATA_DIR = APP_DIR
+
+os.chdir(USER_DATA_DIR if IS_FROZEN else APP_DIR)
 if APP_DIR not in sys.path:
     sys.path.insert(0, APP_DIR)
 
-LOG_FILE = os.path.join(APP_DIR, "traductor.log")
+LOG_FILE = os.path.join(USER_DATA_DIR, "traductor.log")
 log_handlers = [logging.FileHandler(LOG_FILE, encoding="utf-8", mode="a")]
 if sys.stdout is not None:
     log_handlers.append(logging.StreamHandler(sys.stdout))
@@ -39,7 +61,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QTextEdit, QPushButton, QLabel,
     QFrame, QComboBox, QSlider, QGroupBox, QCheckBox
 )
-from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QFont, QCloseEvent
+from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QFont, QCloseEvent, QCursor
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 
 from translator_engine import LocalTranslator
@@ -50,6 +72,8 @@ from theme_config import THEMES, load_config, save_config, get_theme_data
 from window_utils import VirtualDesktopHelper, ensure_widget_on_screen
 from glossary_manager import GlossaryManager
 from glossary_dialog import GlossaryDialog
+from history_manager import TranslationHistoryManager
+from hotkey_manager import GlobalHotkeyManager, HOTKEY_PRESETS
 
 SOCKET_NAME = "TraductorLocal_SingleInstance_2026"
 
@@ -114,19 +138,24 @@ class SignalBridge(QObject):
     click_outside = pyqtSignal(int, int)
     translation_ready = pyqtSignal(str, str, str, str, QPoint)
     status_changed = pyqtSignal(str)
+    hotkey_triggered = pyqtSignal()
 
 class MainWindow(QWidget):
     """Ventana principal que incluye traducción manual y el panel de configuración de apariencia."""
     theme_updated = pyqtSignal(dict)
     opacity_updated = pyqtSignal(int)
+    history_toggled = pyqtSignal(bool)
+    open_history_requested = pyqtSignal()
+    hotkey_changed = pyqtSignal(str)
 
-    def __init__(self, translator: LocalTranslator, config: dict, on_minimize_to_tray_cb, on_quit_cb=None, glossary_manager=None):
+    def __init__(self, translator: LocalTranslator, config: dict, on_minimize_to_tray_cb, on_quit_cb=None, glossary_manager=None, history_manager=None):
         super().__init__()
         self.translator = translator
         self.config = config
         self.glossary_manager = glossary_manager if glossary_manager is not None else GlossaryManager(
             self.config.get("glossary_library_path") or None
         )
+        self.history_manager = history_manager
         self.on_minimize_to_tray_cb = on_minimize_to_tray_cb
         self.on_quit_cb = on_quit_cb
 
@@ -215,6 +244,34 @@ class MainWindow(QWidget):
         glossary_row.addWidget(self.chk_protect_glossary, 1)
         config_layout.addLayout(glossary_row)
 
+        # Historial persistente en Markdown + Atajo global configurable
+        history_row = QHBoxLayout()
+        self.chk_history = QCheckBox("Guardar historial (.md)", self)
+        self.chk_history.setChecked(bool(self.config.get("history_enabled", True)))
+        self.chk_history.toggled.connect(self._on_history_toggled)
+        history_row.addWidget(self.chk_history)
+
+        self.btn_open_history = QPushButton("📄 Abrir Historial (.md)", self)
+        self.btn_open_history.clicked.connect(self.open_history_requested.emit)
+        history_row.addWidget(self.btn_open_history)
+
+        history_row.addStretch()
+
+        hotkey_lbl = QLabel("Atajo global:")
+        hotkey_lbl.setStyleSheet("font-weight: bold;")
+        history_row.addWidget(hotkey_lbl)
+
+        self.hotkey_combo = QComboBox(self)
+        for preset in HOTKEY_PRESETS:
+            self.hotkey_combo.addItem(preset)
+        curr_hotkey = str(self.config.get("global_hotkey", "Ctrl+Alt+T") or "Ctrl+Alt+T")
+        h_idx = self.hotkey_combo.findText(curr_hotkey)
+        if h_idx >= 0:
+            self.hotkey_combo.setCurrentIndex(h_idx)
+        self.hotkey_combo.currentTextChanged.connect(self._on_hotkey_combo_changed)
+        history_row.addWidget(self.hotkey_combo)
+        config_layout.addLayout(history_row)
+
         main_layout.addWidget(self.config_box)
 
         # --- SECCIÓN: PRUEBA MANUAL DE TRADUCCIÓN ---
@@ -266,6 +323,16 @@ class MainWindow(QWidget):
         self.config["protect_glossary_terms"] = bool(checked)
         save_config(self.config)
         self.translator.set_protect_glossary_terms(bool(checked))
+
+    def _on_history_toggled(self, checked: bool):
+        self.config["history_enabled"] = bool(checked)
+        save_config(self.config)
+        self.history_toggled.emit(bool(checked))
+
+    def _on_hotkey_combo_changed(self, hotkey_spec: str):
+        self.config["global_hotkey"] = hotkey_spec
+        save_config(self.config)
+        self.hotkey_changed.emit(hotkey_spec)
 
     def _open_glossary_dialog(self):
         theme_map = {
@@ -387,6 +454,8 @@ class MainWindow(QWidget):
 
     def _worker(self, txt: str):
         res, src, dst = self.translator.translate(txt)
+        if self.history_manager is not None and bool(self.config.get("history_enabled", True)):
+            self.history_manager.append_entry(txt, res, src, dst, origin="manual")
         QTimer.singleShot(0, lambda: self.output_edit.setPlainText(f"[{src.upper()} ➔ {dst.upper()}]\n{res}"))
 
     def _request_quit(self):
@@ -428,6 +497,7 @@ class ApplicationManager:
 
         # Biblioteca compartida de glosario (externa al repositorio)
         self.glossary_manager = GlossaryManager(self.config.get("glossary_library_path") or None)
+        self.history_manager = TranslationHistoryManager(self.config.get("history_file") or None)
 
         # Componentes
         self.translator = LocalTranslator(
@@ -446,25 +516,33 @@ class ApplicationManager:
             on_minimize_to_tray_cb=self._show_tray_hint,
             on_quit_cb=self._quit,
             glossary_manager=self.glossary_manager,
+            history_manager=self.history_manager,
         )
 
-        # Conectar cambios de tema y opacidad en vivo
+        # Conectar cambios de tema, opacidad y configuración en vivo
         self.main_window.theme_updated.connect(self._handle_theme_change)
         self.main_window.opacity_updated.connect(self.popup.set_popup_opacity)
+        self.main_window.open_history_requested.connect(self.history_manager.open_history_file)
+        self.main_window.hotkey_changed.connect(self._handle_hotkey_changed)
 
         # Conectar señales del puente
         self.bridge.selection_detected.connect(self._handle_selection)
         self.bridge.click_outside.connect(self._handle_click_outside)
         self.bridge.translation_ready.connect(self._handle_translation_ready)
+        self.bridge.hotkey_triggered.connect(self._on_global_hotkey_triggered)
 
         # Conectar eventos de widgets
         self.floating_btn.clicked_translate.connect(self._on_button_clicked)
         self.popup.request_retranslate.connect(self._on_retranslate_requested)
 
-        # Monitor de mouse
+        # Monitor de mouse y atajo global configurable
         self.monitor = SelectionMonitor(
             on_selection_detected=lambda txt, x, y: self.bridge.selection_detected.emit(txt, x, y),
             on_click_outside=lambda x, y: self.bridge.click_outside.emit(x, y)
+        )
+        self.hotkey_manager = GlobalHotkeyManager(
+            self.config.get("global_hotkey", "Ctrl+Alt+T"),
+            on_trigger=lambda: self.bridge.hotkey_triggered.emit(),
         )
 
         self._setup_tray()
@@ -582,6 +660,9 @@ class ApplicationManager:
         show_action = menu.addAction("Abrir configuración y traductor...")
         show_action.triggered.connect(self.activate_main_window)
 
+        history_action = menu.addAction("📄 Abrir Historial (.md)")
+        history_action.triggered.connect(self.history_manager.open_history_file)
+
         incog_action = menu.addAction("🕶️ Modo Incógnito (Ocultar alertas)")
         incog_action.triggered.connect(self.enter_incognito_mode)
 
@@ -656,11 +737,29 @@ class ApplicationManager:
         logger.info(f"Traducción completada [{src} -> {dst}]: {repr(translated[:40])}...")
         self.bridge.translation_ready.emit(text, translated, src, dst, pos)
 
+    def _handle_hotkey_changed(self, hotkey_spec: str):
+        self.hotkey_manager.set_hotkey(hotkey_spec)
+
+    def _on_global_hotkey_triggered(self):
+        pos = QCursor.pos()
+
+        def _capture_and_translate():
+            selected = self.monitor.capture_selected_text()
+            if selected:
+                QTimer.singleShot(0, lambda: self._on_button_clicked(selected, pos))
+            else:
+                QTimer.singleShot(0, self.activate_main_window)
+
+        threading.Thread(target=_capture_and_translate, daemon=True).start()
+
     def _handle_translation_ready(self, orig: str, trans: str, src: str, dst: str, pos: QPoint):
         self.popup.display_translation(orig, trans, src, dst, pos)
+        if bool(self.config.get("history_enabled", True)):
+            self.history_manager.append_entry(orig, trans, src, dst, origin="popup")
 
     def start(self):
         self.monitor.start()
+        self.hotkey_manager.start()
         self.translator.initialize_models_async()
 
         self.activate_main_window()
@@ -671,6 +770,7 @@ class ApplicationManager:
     def _quit(self):
         logger.info("Cerrando Traductor Local...")
         self._publish_runtime_status(state_override="closed")
+        self.hotkey_manager.stop()
         self.monitor.stop()
         self.app.quit()
 

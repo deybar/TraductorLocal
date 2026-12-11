@@ -369,6 +369,69 @@ class SelectionMonitor:
                     daemon=True
                 ).start()
 
+    def capture_selected_text(self) -> str:
+        """
+        Captura de forma segura el texto actualmente seleccionado mediante Ctrl+C temporal,
+        restaurando el portapapeles previo del usuario. Retorna '' si no hay selección nueva.
+        """
+        if not self._capture_lock.acquire(timeout=0.35):
+            return ""
+        try:
+            seq_before = user32.GetClipboardSequenceNumber()
+            prev_clipboard = ""
+            try:
+                prev_clipboard = pyperclip.paste()
+            except Exception:
+                pass
+
+            simulate_ctrl_c()
+
+            clipboard_changed = False
+            for _ in range(25):
+                time.sleep(0.01)
+                if user32.GetClipboardSequenceNumber() != seq_before:
+                    clipboard_changed = True
+                    break
+
+            if not clipboard_changed:
+                time.sleep(0.06)
+
+            new_text = ""
+            for _ in range(5):
+                try:
+                    new_text = pyperclip.paste()
+                    break
+                except Exception:
+                    time.sleep(0.02)
+
+            html_md = ""
+            if clipboard_changed:
+                try:
+                    raw_html = _read_clipboard_html()
+                    if raw_html:
+                        candidate_md = html_fragment_to_markdown(raw_html)
+                        if candidate_md and _MD_STRUCTURE_RE.search(candidate_md):
+                            html_md = candidate_md
+                except Exception:
+                    html_md = ""
+
+            if clipboard_changed and prev_clipboard:
+                time.sleep(0.02)
+                try:
+                    pyperclip.copy(prev_clipboard)
+                except Exception:
+                    pass
+
+            if not new_text or not new_text.strip():
+                return ""
+
+            clean_text = html_md if html_md else new_text.strip()
+            if (clean_text == prev_clipboard.strip()) and not clipboard_changed:
+                return ""
+            return clean_text
+        finally:
+            self._capture_lock.release()
+
     def _capture_selection_worker(self, x: int, y: int):
         if not self._capture_lock.acquire(blocking=False):
             return
