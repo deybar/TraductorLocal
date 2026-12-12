@@ -63,6 +63,12 @@ flowchart LR
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y versionado semántico.
 
+### [2.0.1] - 2026-12-11
+#### Corregido y Mejorado
+- **Carga de DLLs congeladas (`_sentencepiece` / `*.libs`):** Registro explícito de `_internal` y subdirectorios `*.libs` con `os.add_dll_directory` en `main.py`, resolviendo el `ImportError` cuando PyInstaller deduplica `msvcp140-*.dll` en `numpy.libs`.
+- **Empaquetado ligero y endurecido:** Excluidas dependencias transitivas no usadas (`torch`, `spacy`, `stanza`, `thinc`, `blis`, `scipy`, `matplotlib`, `pytest`), añadidos metadatos `VERSIONINFO` + `--noupx` y validación CI `--check-imports`.
+- **Licenciamiento OSS:** Incorporado archivo `LICENSE` (MIT) para habilitación de firma digital gratuita en Windows (SignPath Foundation).
+
 ### [2.0.0-dev] - 2026-12-10
 #### Añadido (Empaquetado Windows y Producción)
 - **Soporte Modo Congelado `.exe` (`theme_config.py`, `main.py`):** Persistencia segura de `config.json` y `traductor.log` bajo `%LOCALAPPDATA%\SuiteIALocal\TraductorLocal` cuando corre compilado con PyInstaller, más bandera CLI `--version`.
